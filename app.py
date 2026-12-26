@@ -402,6 +402,26 @@ def selftest_page():
 </body></html>""")
 
 
+@app.get("/selftest-inner")
+def selftest_inner():
+    return HTMLResponse("""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Inner player</title></head>
+<body style="background:#000;color:#fff;font-family:system-ui;padding:12px">
+<p style="color:#9a9aa8;font-size:13px">Ye iframe ke andar ka player hai.</p>
+<video src="/selftest.mp4" controls playsinline style="width:100%%;border-radius:10px"></video>
+</body></html>""")
+
+
+@app.get("/selftest2")
+def selftest2():
+    return HTMLResponse("""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Sniffer self-test 2 (iframe)</title></head>
+<body style="background:#0b0b0f;color:#f2f2f5;font-family:system-ui;padding:16px">
+<h3>Self-test 2 - iframe ke andar video</h3>
+<p style="color:#9a9aa8;font-size:14px">Video ek iframe ke andar hai. Scan ko iframe ke andar jaakar mp4 dhundhna chahiye.</p>
+<iframe src="/selftest-inner" style="width:100%%;height:280px;border:0;border-radius:12px"></iframe>
+</body></html>""")
+
+
 @app.get("/healthz")
 def health():
     rc, out, err = ytdlp(["--version"], timeout=30)
@@ -490,7 +510,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="ttl" id="yttitle">YouTube yahan nahi chalta</div>
   <div class="st" id="ytmsg" style="margin-top:8px"></div>
   <div class="row" style="margin-top:12px">
-    <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/zama-direct-dl-builds/resolve/main/MZPlayer-1.5-v7a.apk" style="flex:1;text-decoration:none">
+    <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/zama-direct-dl-builds/resolve/main/MZPlayer-1.6-v7a.apk" style="flex:1;text-decoration:none">
       <button class="primary" style="width:100%">MZ Player app download karo</button>
     </a>
   </div>
