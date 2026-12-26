@@ -205,7 +205,9 @@ def get_file(jid: str):
 @app.get("/healthz")
 def health():
     rc, out, err = ytdlp(["--version"], timeout=30)
-    return {"ok": True, "ytdlp": out.strip(), "jobs": len(JOBS)}
+    return {"ok": True, "ytdlp": out.strip(), "jobs": len(JOBS),
+            "aria2": bool(shutil.which("aria2c")), "free_mb": free_bytes() // (1024 * 1024),
+            "cap_mb": cap_bytes() // (1024 * 1024)}
 
 
 def clean_err(err):
