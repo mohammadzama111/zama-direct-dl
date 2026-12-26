@@ -13,7 +13,7 @@ from pydantic import BaseModel
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 WORK = os.path.join(tempfile.gettempdir(), "zamadl-jobs")
 os.makedirs(WORK, exist_ok=True)
-MAX_BYTES = 2 * 1024 * 1024 * 1024      # 2 GB
+MAX_BYTES = 4 * 1024 * 1024 * 1024      # 4 GB policy cap; real cap is free disk
 JOB_TTL = 60 * 60                      # files live one hour
 
 app = FastAPI(title="Direct Download Link to Video")
@@ -34,6 +34,35 @@ class JobIn(BaseModel):
     height: int = 0
     container: str = "mp4"
     audio: str = "mp3"
+
+
+def free_bytes():
+    try:
+        return shutil.disk_usage(WORK).free
+    except Exception:
+        return 0
+
+
+def cap_bytes():
+    """What we can actually store: policy cap or free disk minus a safety margin."""
+    free = free_bytes()
+    if free <= 0:
+        return MAX_BYTES
+    return min(MAX_BYTES, max(0, free - 300 * 1024 * 1024))
+
+
+def cleanup_old():
+    now = time.time()
+    for name in os.listdir(WORK):
+        p = os.path.join(WORK, name)
+        if not os.path.isdir(p):
+            continue
+        try:
+            if now - os.path.getmtime(p) > JOB_TTL:
+                shutil.rmtree(p, ignore_errors=True)
+                JOBS.pop(name, None)
+        except Exception:
+            pass
 
 
 def ytdlp(args, timeout=120):
@@ -94,6 +123,10 @@ def start(body: JobIn):
         raise HTTPException(400, "YouTube ke liye app use karo.")
     if BLOCKED.search(url):
         raise HTTPException(400, "Ye site support nahi hai.")
+    cleanup_old()
+    room = cap_bytes()
+    if room < 100 * 1024 * 1024:
+        raise HTTPException(507, "Server par jagah kam hai. Thodi der baad try karo.")
     jid = uuid.uuid4().hex[:12]
     d = os.path.join(WORK, jid)
     os.makedirs(d, exist_ok=True)
@@ -109,6 +142,9 @@ def run_job(jid, url, body):
     job["state"] = "running"
     out_tmpl = os.path.join(job["dir"], "%(title).60B [%(id)s].%(ext)s")
     args = ["-o", out_tmpl, "--no-mtime", "--newline", "--concurrent-fragments", "4"]
+    if shutil.which("aria2c"):
+        args += ["--downloader", "http,https:aria2c",
+                 "--downloader-args", "aria2c:-x8 -s8 -k1M --console-log-level=warn"]
     if body.mode == "audio":
         args += ["-f", "ba/b", "-x", "--audio-format", body.audio or "mp3", "--audio-quality", "0"]
     else:
@@ -138,7 +174,7 @@ def run_job(jid, url, body):
         if os.path.getsize(f) > MAX_BYTES:
             os.remove(f)
             job["state"] = "error"
-            job["line"] = "2 GB se badi file support nahi."
+            job["line"] = "File server ki jagah se badi hai."
             return
         job["file"] = f
         job["name"] = os.path.basename(f)
@@ -510,36 +546,6 @@ def share(jid: str):
         raise HTTPException(500, "Upload fail: " + str(e)[:150])
     return {"watch": "/watch?u=" + quote(link) + "&name=" + quote(job["name"]), "file": link}
 
-
-PUSH_KEY = os.environ.get("PUSH_KEY", "")
-UP_DIR = os.path.join(WORK, "up")
-
-
-@app.post("/api/push")
-async def push(request: Request, key: str = "", name: str = "file.bin"):
-    """Store a file handed over by the owner (guarded by PUSH_KEY)."""
-    if not PUSH_KEY or key != PUSH_KEY:
-        raise HTTPException(404, "Not found")
-    data = await request.body()
-    if not data:
-        raise HTTPException(400, "empty")
-    if len(data) > 80 * 1024 * 1024:
-        raise HTTPException(413, "80 MB se badi file nahi")
-    os.makedirs(UP_DIR, exist_ok=True)
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:80]
-    path = os.path.join(UP_DIR, safe)
-    with open(path, "wb") as fh:
-        fh.write(data)
-    return {"url": "/u/" + safe, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-
-
-@app.get("/u/{fname}")
-def serve_upload(fname: str):
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", fname)
-    path = os.path.join(UP_DIR, safe)
-    if not os.path.isfile(path):
-        raise HTTPException(404, "nahi mila")
-    return FileResponse(path, filename=safe, media_type="application/octet-stream")
 
 @app.get("/")
 def home():
