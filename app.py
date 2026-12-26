@@ -1,4 +1,4 @@
-"""Direct Download Link to Video - website backend.
+"""MZ Player - Online & Offline - website backend.
 
 Runs yt-dlp server-side. YouTube is blocked from datacenter IPs, so it is
 refused here with a clear message instead of pretending to work.
@@ -16,7 +16,7 @@ os.makedirs(WORK, exist_ok=True)
 MAX_BYTES = 4 * 1024 * 1024 * 1024      # 4 GB policy cap; real cap is free disk
 JOB_TTL = 60 * 60                      # files live one hour
 
-app = FastAPI(title="Direct Download Link to Video")
+app = FastAPI(title="MZ Player - Online & Offline")
 
 YT = re.compile(r"(youtube\.com|youtu\.be|youtube-nocookie\.com)", re.I)
 BLOCKED = re.compile(r"(hdhub4u|filmyfly|vegamovies)", re.I)
@@ -130,7 +130,7 @@ def probe_payload(url: str, base: str):
     if YT.search(url):
         return {"ok": False, "reason": "youtube_server_blocked", "youtube": True,
                 "message": "YouTube server se nahi chalta (YouTube datacenter IP block karta hai). "
-                           "YouTube ke liye Direct DL app use karo - wahan phone ke internet se chalta hai."}
+                           "YouTube ke liye MZ Player app use karo - wahan phone ke internet se chalta hai."}
     rc, out, err = ytdlp(["-J", url], timeout=180)
     if rc != 0:
         return {"ok": False, "reason": "probe_failed", "message": clean_err(err)}
@@ -408,7 +408,7 @@ PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Direct Download Link to Video</title>
+<title>MZ Player - Online & Offline</title>
 <style>
   :root{--bg:#0b0b0f;--card:#15151c;--card2:#1c1c25;--line:#2a2a36;--txt:#f2f2f5;--dim:#9a9aa8;
         --amber:#ffb020;--amber2:#ff8a00;--ok:#37d67a;--bad:#ff5c5c}
@@ -456,7 +456,7 @@ PAGE = r"""<!DOCTYPE html>
 <header>
   <div class="logo">Z</div>
   <div>
-    <h1>Direct Download Link to Video</h1>
+    <h1>MZ Player - Online & Offline</h1>
     <div class="sub" id="engine">Taiyar hai</div>
   </div>
 </header>
@@ -475,7 +475,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="st" id="ytmsg" style="margin-top:8px"></div>
   <div class="row" style="margin-top:12px">
     <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/husaini-library-books/resolve/main/apks/DirectDL-1.0-v7a.apk" style="flex:1;text-decoration:none">
-      <button class="primary" style="width:100%">Direct DL app download karo</button>
+      <button class="primary" style="width:100%">MZ Player app download karo</button>
     </a>
   </div>
 </div>
@@ -517,7 +517,7 @@ PAGE = r"""<!DOCTYPE html>
 <div class="card">
   <div class="note">
     <b>Note:</b> Free server par pehli baar kholne me 30-60 second lag sakta hai (server so jata hai, phir jag jata hai).<br><br>
-    <b>YouTube:</b> site par YouTube nahi chalta - YouTube datacenter IP block karta hai. YouTube ke liye Direct DL app use karo.
+    <b>YouTube:</b> site par YouTube nahi chalta - YouTube datacenter IP block karta hai. YouTube ke liye MZ Player app use karo.
     HDHub4u, FilmyFly, Vegamovies jaan-boojh kar nahi hain. Mega agle update me.
   </div>
 </div>
