@@ -19,7 +19,6 @@ JOB_TTL = 60 * 60                      # files live one hour
 app = FastAPI(title="MZ Player - Online & Offline")
 
 YT = re.compile(r"(youtube\.com|youtu\.be|youtube-nocookie\.com)", re.I)
-BLOCKED = re.compile(r"(hdhub4u|filmyfly|vegamovies)", re.I)
 MEGA = re.compile(r"(mega\.nz|mega\.co\.nz)", re.I)
 
 JOBS = {}
@@ -120,9 +119,6 @@ def probe_payload(url: str, base: str):
     url = (url or "").strip()
     if not url:
         return {"ok": False, "reason": "empty_url", "message": "Link khali hai"}
-    if BLOCKED.search(url):
-        return {"ok": False, "reason": "site_not_supported",
-                "message": "Ye site support nahi hai (pirated content)."}
     if MEGA.search(url):
         return {"ok": False, "reason": "mega_app_only", "mega": True,
                 "message": "Mega link sirf app me chalta hai. Server par nahi - free server ki RAM chhoti hai, "
@@ -237,7 +233,7 @@ def dl(u: str = "", h: int = 0, c: str = "mp4", a: str = ""):
     url = (u or "").strip()
     if not url:
         raise HTTPException(400, "Link khali hai")
-    if MEGA.search(url) or YT.search(url) or BLOCKED.search(url):
+    if MEGA.search(url) or YT.search(url):
         raise HTTPException(400, "Ye link server se nahi chalta - app use karo.")
     cleanup_old()
     key = hashlib.sha1((url + "|%d|" % h + c + "|" + a).encode()).hexdigest()[:12]
@@ -261,8 +257,6 @@ def start(body: JobIn):
         raise HTTPException(400, "Mega link sirf app me chalta hai, server par nahi.")
     if YT.search(url):
         raise HTTPException(400, "YouTube ke liye app use karo.")
-    if BLOCKED.search(url):
-        raise HTTPException(400, "Ye site support nahi hai.")
     cleanup_old()
     room = cap_bytes()
     if room < 100 * 1024 * 1024:
@@ -386,6 +380,28 @@ def get_file(jid: str):
     return FileResponse(job["file"], filename=job["name"], media_type="application/octet-stream")
 
 
+SELFTEST_B64 = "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"
+
+
+@app.get("/selftest.mp4")
+def selftest_mp4():
+    import base64 as _b64
+    from fastapi.responses import Response
+    return Response(content=_b64.b64decode(SELFTEST_B64), media_type="video/mp4")
+
+
+@app.get("/selftest")
+def selftest_page():
+    return HTMLResponse("""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sniffer self-test</title></head>
+<body style="background:#0b0b0f;color:#f2f2f5;font-family:system-ui;padding:16px">
+<h3>Sniffer self-test</h3>
+<p style="color:#9a9aa8;font-size:14px">Is page par ek asli chhota mp4 hai. Sniffer zinda hai to neeche bar aayegi.</p>
+<video src="/selftest.mp4" controls playsinline style="width:100%;border-radius:12px;background:#000"></video>
+</body></html>""")
+
+
 @app.get("/healthz")
 def health():
     rc, out, err = ytdlp(["--version"], timeout=30)
@@ -474,7 +490,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="ttl" id="yttitle">YouTube yahan nahi chalta</div>
   <div class="st" id="ytmsg" style="margin-top:8px"></div>
   <div class="row" style="margin-top:12px">
-    <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/zama-direct-dl-builds/resolve/main/MZPlayer-1.4-v7a.apk" style="flex:1;text-decoration:none">
+    <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/zama-direct-dl-builds/resolve/main/MZPlayer-1.5-v7a.apk" style="flex:1;text-decoration:none">
       <button class="primary" style="width:100%">MZ Player app download karo</button>
     </a>
   </div>
@@ -664,8 +680,6 @@ def stream(url: str):
         raise HTTPException(400, "Mega link sirf app me chalta hai, server par nahi.")
     if YT.search(url):
         raise HTTPException(400, "YouTube ke liye app use karo.")
-    if BLOCKED.search(url):
-        raise HTTPException(400, "Ye site support nahi hai.")
     rc, out, err = ytdlp(["-g", "-f", "b[height<=720]/b", url])
     if rc != 0 or not out.strip():
         raise HTTPException(400, clean_err(err))
