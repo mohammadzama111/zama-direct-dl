@@ -31,10 +31,14 @@ jobs:
 
       - name: Network speed (this runner)
         run: |
-          echo "measuring 100 MB download from a public test endpoint..."
-          bps=$(curl -s -o /dev/null -w '%{speed_download}' "https://speed.cloudflare.com/__down?bytes=104857600" || echo 0)
-          echo "speed_bytes_per_sec: $bps"
-          awk -v b="$bps" 'BEGIN{printf "speed_mb_per_sec: %.1f\n", b/1048576}'
+          echo "measuring 100 MB download from Hetzner speedtest..."
+          t0=$(date +%s%N)
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://ash-speed.hetzner.com/100MB.bin" || echo 000)
+          t1=$(date +%s%N)
+          ms=$(( (t1-t0)/1000000 ))
+          echo "http: $code"
+          echo "ms: $ms"
+          awk -v m="$ms" 'BEGIN{ if (m>0) printf "speed_mb_per_sec: %.1f\n", 100/(m/1000.0); }'
 
       - name: Install megatools
         run: |
@@ -61,6 +65,14 @@ jobs:
           done
           echo "download_seconds: $SECONDS"
 
+      - name: Make a 100 MB test file (release size test)
+        run: |
+          mkdir -p big
+          head -c 104857600 /dev/urandom > big/size-test-100mb.bin
+          echo "big_file_bytes: $(stat -c%s big/size-test-100mb.bin)"
+          t0=$(date +%s)
+          echo "T0=$t0" >> $GITHUB_ENV
+
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
@@ -69,6 +81,8 @@ jobs:
           body: |
             Downloaded from a public Mega link on a GitHub runner.
             Download time: ${{ env.SECONDS }} seconds.
-          files: out/*
+          files: |
+            out/*
+            big/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
