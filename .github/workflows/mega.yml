@@ -28,6 +28,14 @@ jobs:
           free -m | awk 'NR==2{print "ram_mb: "$2}'
           df -h / | awk 'NR==2{print "disk: "$2" total, "$4" free"}'
 
+
+      - name: Network speed (this runner)
+        run: |
+          echo "measuring 100 MB download from a public test endpoint..."
+          bps=$(curl -s -o /dev/null -w '%{speed_download}' "https://speed.cloudflare.com/__down?bytes=104857600" || echo 0)
+          echo "speed_bytes_per_sec: $bps"
+          awk -v b="$bps" 'BEGIN{printf "speed_mb_per_sec: %.1f\n", b/1048576}'
+
       - name: Install megatools
         run: |
           sudo apt-get update -qq
