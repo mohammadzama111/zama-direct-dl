@@ -3,7 +3,8 @@
 Runs yt-dlp server-side. YouTube is blocked from datacenter IPs, so it is
 refused here with a clear message instead of pretending to work.
 """
-import os, re, json, time, uuid, shutil, threading, subprocess, tempfile
+import os, re, json, time, uuid, shutil, threading, subprocess, tempfile, urllib.request
+from urllib.parse import quote
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
@@ -269,6 +270,7 @@ PAGE = r"""<!DOCTYPE html>
 <div class="card hide" id="opts">
   <div class="label">Format</div>
   <div><span class="chip on" id="c_mp4">MP4</span><span class="chip" id="c_mkv">MKV</span></div>
+  <div class="row" style="margin-top:4px"><button id="playBtn" class="ghost">Link se chalao</button></div>
   <div class="label" style="margin-top:12px">Quality - har ek ka apna download</div>
   <div id="qualities"></div>
 </div>
@@ -282,11 +284,16 @@ PAGE = r"""<!DOCTYPE html>
 <div class="card hide" id="result">
   <div class="st ok" id="rdone">Taiyar hai</div>
   <div class="ttl" id="rname" style="margin-top:8px"></div>
-  <div class="row" style="margin-top:12px"><a id="dl" href="#"><button class="primary">Download karo</button></a></div>
+  <video id="rvid" controls playsinline style="width:100%;border-radius:12px;margin-top:10px;background:#000"></video>
+  <div class="row" style="margin-top:12px"><a id="dl" href="#" style="flex:1;text-decoration:none"><button class="primary" style="width:100%">Download karo</button></a></div>
+  <div class="row"><button id="mkLink">Link banao</button></div>
+  <div class="st" id="linkst" style="margin-top:8px"></div>
+  <div class="linkbox hide" id="sharebox"><span id="shareurl"></span></div>
 </div>
 
 <div class="card">
   <div class="note">
+    <b>Note:</b> Free server par pehli baar kholne me 30-60 second lag sakta hai (server so jata hai, phir jag jata hai).<br><br>
     <b>YouTube:</b> site par YouTube nahi chalta - YouTube datacenter IP block karta hai. YouTube ke liye Direct DL app use karo.
     HDHub4u, FilmyFly, Vegamovies jaan-boojh kar nahi hain. Mega agle update me.
   </div>
@@ -371,6 +378,8 @@ function poll(){
       $('rdone').textContent='Taiyar hai - '+mb(j.size);
       $('rname').textContent=j.name||'';
       $('dl').href='/api/file/'+S.job;
+      $('rvid').src='/api/file/'+S.job;
+      $('sharebox').classList.add('hide'); $('linkst').textContent='';
       msg('');
     } else {
       show('prog',false);
@@ -380,6 +389,24 @@ function poll(){
 }
 
 $('check').onclick=probe;
+$('playBtn').onclick=function(){
+  if(!S.url){msg('Pehle link paste karo.',true);return;}
+  window.open('/play?u='+encodeURIComponent(S.url),'_blank');
+};
+$('mkLink').onclick=function(){
+  if(!S.job){return;}
+  $('linkst').textContent='Link ban raha hai...';
+  fetch('/api/share/'+S.job,{method:'POST'}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
+    .then(function(o){
+      if(!o.ok){ $('linkst').textContent=o.j.detail||'Link nahi bana'; return; }
+      var full=location.origin+o.j.watch;
+      $('shareurl').textContent=full;
+      $('sharebox').classList.remove('hide');
+      $('linkst').textContent='72 ghante tak chalega. Ye link public hai - apni video ke liye use karo.';
+      if(navigator.clipboard){navigator.clipboard.writeText(full).catch(function(){});}
+    })
+    .catch(function(){ $('linkst').textContent='Link nahi bana'; });
+};
 $('paste').onclick=function(){
   if(navigator.clipboard&&navigator.clipboard.readText){
     navigator.clipboard.readText().then(function(t){$('url').value=t.trim();}).catch(function(){msg('Paste manually karo.',true);});
@@ -408,6 +435,79 @@ def stream(url: str):
     if rc != 0 or not out.strip():
         raise HTTPException(400, clean_err(err))
     return {"src": out.strip().splitlines()[0]}
+
+
+UPLOAD_HOST = "https://litterbox.catbox.moe/resources/internals/api.php"
+
+
+def upload_public(path):
+    """Single upload path used by both the share link and 'Instinct ko dikhao'."""
+    boundary = "----zama" + uuid.uuid4().hex
+    name = os.path.basename(path)
+    head = []
+    for k, v in (("reqtype", "fileupload"), ("time", "72h")):
+        head.append(("--" + boundary + "\r\n").encode())
+        head.append((f'Content-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode())
+    head.append(("--" + boundary + "\r\n").encode())
+    head.append((f'Content-Disposition: form-data; name="fileToUpload"; filename="{name}"\r\n'
+                 "Content-Type: application/octet-stream\r\n\r\n").encode())
+    with open(path, "rb") as fh:
+        body = b"".join(head) + fh.read() + ("\r\n--" + boundary + "--\r\n").encode()
+    req = urllib.request.Request(UPLOAD_HOST, data=body, headers={
+        "Content-Type": "multipart/form-data; boundary=" + boundary,
+        "User-Agent": "DirectDL/1.0"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        out = r.read().decode("utf-8", "ignore").strip()
+    if not out.startswith("http"):
+        raise RuntimeError(out[:200])
+    return out
+
+
+WATCH = r"""<!DOCTYPE html><html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>__TITLE__</title>
+<style>body{margin:0;background:#0b0b0f;color:#f2f2f5;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;padding:14px}
+.wrap{max-width:560px;margin:0 auto}video{width:100%;border-radius:14px;background:#000}
+h1{font-size:16px;margin:14px 0 8px}
+a.btn{display:block;text-align:center;text-decoration:none;background:linear-gradient(135deg,#ffb020,#ff8a00);
+color:#1a1206;font-weight:700;padding:14px;border-radius:12px;margin-top:12px}
+.note{font-size:12px;color:#9a9aa8;line-height:1.6;margin-top:12px}</style></head>
+<body><div class="wrap"><video src="__URL__" controls playsinline preload="metadata"></video>
+<h1>__TITLE__</h1>
+<a class="btn" href="__URL__" download>Download karo</a>
+<div class="note">Ye link 72 ghante tak chalega, uske baad file khud mit jayegi.<br>
+Ye link public hai - apni video ke liye use karo. Doosron ki video par public link na banao.</div>
+</div></body></html>"""
+
+
+@app.get("/watch")
+def watch(u: str, name: str = "Video"):
+    title = re.sub(r"[<>&\"]", "", name)[:80]
+    return HTMLResponse(WATCH.replace("__URL__", u.replace('"', "%22")).replace("__TITLE__", title))
+
+
+@app.get("/play")
+def play(u: str):
+    if YT.search(u):
+        return HTMLResponse("<body style='background:#0b0b0f;color:#f2f2f5;font-family:sans-serif;padding:20px'>"
+                            "YouTube ke liye app use karo.</body>")
+    rc, out, err = ytdlp(["-g", "-f", "b[height<=720]/b", u])
+    if rc != 0 or not out.strip():
+        return HTMLResponse("<body style='background:#0b0b0f;color:#f2f2f5;font-family:sans-serif;padding:20px'>"
+                            "Ye link chal nahi raha.</body>")
+    src = out.strip().splitlines()[0]
+    return HTMLResponse(WATCH.replace("__URL__", src.replace('"', "%22")).replace("__TITLE__", "Chalao"))
+
+
+@app.post("/api/share/{jid}")
+def share(jid: str):
+    job = JOBS.get(jid)
+    if not job or job["state"] != "done" or not job["file"]:
+        raise HTTPException(404, "File taiyar nahi")
+    try:
+        link = upload_public(job["file"])
+    except Exception as e:
+        raise HTTPException(500, "Upload fail: " + str(e)[:150])
+    return {"watch": "/watch?u=" + quote(link) + "&name=" + quote(job["name"]), "file": link}
 
 @app.get("/")
 def home():
