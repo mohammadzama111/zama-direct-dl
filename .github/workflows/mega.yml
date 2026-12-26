@@ -1,0 +1,66 @@
+name: Mega download
+
+# Public Mega link -> download + decrypt on a free GitHub runner -> attach to a Release.
+# No secrets are stored: the key travels inside the link the user passes as input.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mega_url:
+        description: "Mega public link (https://mega.nz/file/...)"
+        required: true
+      asset_label:
+        description: "Release label (optional)"
+        required: false
+        default: "mega"
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Runner facts
+        run: |
+          echo "cpu: $(nproc)"
+          free -m | awk 'NR==2{print "ram_mb: "$2}'
+          df -h / | awk 'NR==2{print "disk: "$2" total, "$4" free"}'
+
+      - name: Install megatools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq megatools
+
+      - name: Download from Mega
+        run: |
+          mkdir -p out
+          start=$(date +%s)
+          megadl --path out --print-names "${{ inputs.mega_url }}"
+          end=$(date +%s)
+          echo "SECONDS=$((end-start))" >> $GITHUB_ENV
+          echo "---- downloaded ----"
+          ls -la out
+          du -h out/* || true
+
+      - name: Verify + hash
+        run: |
+          for f in out/*; do
+            echo "file: $f"
+            echo "size_bytes: $(stat -c%s "$f")"
+            echo "sha256: $(sha256sum "$f" | cut -d' ' -f1)"
+          done
+          echo "download_seconds: $SECONDS"
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mega-${{ github.run_number }}
+          name: "Mega ${{ inputs.asset_label }} (run ${{ github.run_number }})"
+          body: |
+            Downloaded from a public Mega link on a GitHub runner.
+            Download time: ${{ env.SECONDS }} seconds.
+          files: out/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
