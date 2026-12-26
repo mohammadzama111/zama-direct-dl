@@ -148,18 +148,25 @@ def probe_payload(url: str, base: str):
         h = f.get("height")
         if v != "none" and h:
             h = int(h)
-            if h >= 144 and sz >= (best.get(h) or (0, None, None))[0]:
-                best[h] = (sz, f.get("format_id"), f)
+            if h < 144:
+                continue
+            prev = best.get(h)
+            # prefer a video-only stream: we always merge audio with bv*+ba
+            rank = 1 if a == "none" else 0
+            if prev is None or rank > prev[0] or (rank == prev[0] and sz > prev[1]):
+                best[h] = (rank, sz, f.get("format_id"), f)
         elif v == "none" and a != "none" and sz >= audio:
             audio = sz
             audio_url = f.get("url")
     q = quote(url, safe="")
+    if not audio and audio_url:
+        audio = head_size(audio_url) or 0
     formats = []
     for h in sorted(best, reverse=True):
-        sz, fid, f = best[h]
+        rank, sz, fid, f = best[h]
         if not sz:
             sz = head_size(f.get("url")) or 0
-        total = (sz + audio) if sz else 0
+        total = (sz + (audio if rank == 1 else 0)) if sz else 0
         # portrait video: yt-dlp reports height as the long side, label by short side
         w = f.get("width") or 0
         label = min(int(w), h) if w else h
@@ -168,8 +175,6 @@ def probe_payload(url: str, base: str):
             "size_bytes": total or None, "size_text": size_text(total), "kind": "video",
             "url": "%s/api/dl?u=%s&h=%d&c=mp4" % (base, q, h),
         })
-    if not audio and audio_url:
-        audio = head_size(audio_url) or 0
     formats.append({
         "id": "audio-mp3", "quality": "audio", "ext": "mp3", "height": 0,
         "size_bytes": audio or None, "size_text": size_text(audio), "kind": "audio",
