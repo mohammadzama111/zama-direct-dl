@@ -390,7 +390,11 @@ function buildList(){
   var q=$('qualities'); q.innerHTML='';
   var hs=S.heights||[];
   if(!hs.length){
-    q.innerHTML='<div class="qrow"><div class="n">Best available<small>quality list nahi mili</small></div></div>';
+    var db=document.createElement('div'); db.className='qrow';
+    db.innerHTML='<div class="n">Best quality<small>Ye site ek hi quality deti hai</small></div>';
+    var bb=document.createElement('button'); bb.className='primary'; bb.textContent='Download';
+    bb.onclick=function(){ startJob('video',0,S.container,''); };
+    db.appendChild(bb); q.appendChild(db);
   }
   for(var i=0;i<hs.length;i++){(function(row){
     var d=document.createElement('div'); d.className='qrow';
