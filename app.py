@@ -7,7 +7,7 @@ import os, re, json, time, uuid, shutil, threading, subprocess, tempfile, urllib
 from fastapi import Request
 from urllib.parse import quote
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,6 +23,10 @@ BLOCKED = re.compile(r"(hdhub4u|filmyfly|vegamovies)", re.I)
 MEGA = re.compile(r"(mega\.nz|mega\.co\.nz)", re.I)
 
 JOBS = {}
+DL_KEYS = {}
+RL = {}            # ip -> [timestamps]
+RL_LIMIT = 10
+RL_WINDOW = 60
 
 
 class ProbeIn(BaseModel):
@@ -72,53 +76,175 @@ def ytdlp(args, timeout=120):
     return p.returncode, p.stdout, p.stderr
 
 
-@app.post("/api/probe")
-def probe(body: ProbeIn):
-    url = (body.url or "").strip()
+def rate_ok(req: Request):
+    ip = "?"
+    try:
+        ip = (req.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if not ip and req.client:
+            ip = req.client.host
+    except Exception:
+        pass
+    now = time.time()
+    hits = [t for t in RL.get(ip, []) if now - t < RL_WINDOW]
+    if len(hits) >= RL_LIMIT:
+        RL[ip] = hits
+        return False
+    hits.append(now)
+    RL[ip] = hits
+    return True
+
+
+def head_size(u):
+    """Ask the CDN for the byte size when yt-dlp did not report one."""
+    if not u:
+        return 0
+    try:
+        req = urllib.request.Request(u, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            return int(r.headers.get("Content-Length") or 0)
+    except Exception:
+        return 0
+
+
+def size_text(n):
+    if not n:
+        return "unknown"
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%.0f %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def probe_payload(url: str, base: str):
+    url = (url or "").strip()
     if not url:
-        raise HTTPException(400, "Link khali hai")
+        return {"ok": False, "reason": "empty_url", "message": "Link khali hai"}
     if BLOCKED.search(url):
-        raise HTTPException(400, "Ye site support nahi hai.")
+        return {"ok": False, "reason": "site_not_supported",
+                "message": "Ye site support nahi hai (pirated content)."}
     if MEGA.search(url):
-        return JSONResponse({
-            "mega": True,
-            "message": "Mega link sirf app me chalta hai. Server par nahi - free server ki RAM 512 MB hai, "
-                       "2 GB ki Mega file wahan nahi khulti. App me Mega link daal ke download karo."
-        })
+        return {"ok": False, "reason": "mega_app_only", "mega": True,
+                "message": "Mega link sirf app me chalta hai. Server par nahi - free server ki RAM chhoti hai, "
+                           "badi Mega file wahan nahi khulti. App me Mega link daal ke download karo."}
     if YT.search(url):
-        return JSONResponse({
-            "youtube": True,
-            "message": "YouTube server se nahi chalta (YouTube datacenter IP block karta hai). "
-                       "YouTube ke liye Direct DL app use karo - wahan phone ke internet se chalta hai."
-        })
-    rc, out, err = ytdlp(["-J", url])
+        return {"ok": False, "reason": "youtube_server_blocked", "youtube": True,
+                "message": "YouTube server se nahi chalta (YouTube datacenter IP block karta hai). "
+                           "YouTube ke liye Direct DL app use karo - wahan phone ke internet se chalta hai."}
+    rc, out, err = ytdlp(["-J", url], timeout=180)
     if rc != 0:
-        raise HTTPException(400, clean_err(err))
-    info = json.loads(out)
-    heights = {}
-    best_audio = 0
+        return {"ok": False, "reason": "probe_failed", "message": clean_err(err)}
+    try:
+        info = json.loads(out)
+    except Exception:
+        return {"ok": False, "reason": "probe_failed", "message": "Site ka jawab samajh nahi aaya."}
+    best = {}
+    audio = 0
+    audio_url = None
     for f in info.get("formats") or []:
         v = f.get("vcodec") or "none"
         a = f.get("acodec") or "none"
-        size = f.get("filesize") or f.get("filesize_approx") or 0
-        if v != "none" and f.get("height"):
-            h = int(f["height"])
-            if size > heights.get(h, 0):
-                heights[h] = size
-        elif v == "none" and a != "none":
-            best_audio = max(best_audio, size)
-    rows = [{"h": h, "size": (s + best_audio) if s else 0}
-            for h, s in sorted(heights.items(), reverse=True) if h >= 144]
+        sz = f.get("filesize") or f.get("filesize_approx") or 0
+        h = f.get("height")
+        if v != "none" and h:
+            h = int(h)
+            if h >= 144 and sz >= (best.get(h) or (0, None, None))[0]:
+                best[h] = (sz, f.get("format_id"), f)
+        elif v == "none" and a != "none" and sz >= audio:
+            audio = sz
+            audio_url = f.get("url")
+    q = quote(url, safe="")
+    formats = []
+    for h in sorted(best, reverse=True):
+        sz, fid, f = best[h]
+        if not sz:
+            sz = head_size(f.get("url")) or 0
+        total = (sz + audio) if sz else 0
+        # portrait video: yt-dlp reports height as the long side, label by short side
+        w = f.get("width") or 0
+        label = min(int(w), h) if w else h
+        formats.append({
+            "id": "%dp-mp4" % label, "quality": "%dp" % label, "ext": "mp4", "height": h,
+            "size_bytes": total or None, "size_text": size_text(total), "kind": "video",
+            "url": "%s/api/dl?u=%s&h=%d&c=mp4" % (base, q, h),
+        })
+    if not audio and audio_url:
+        audio = head_size(audio_url) or 0
+    formats.append({
+        "id": "audio-mp3", "quality": "audio", "ext": "mp3", "height": 0,
+        "size_bytes": audio or None, "size_text": size_text(audio), "kind": "audio",
+        "url": "%s/api/dl?u=%s&a=mp3" % (base, q),
+    })
+    rows = [{"h": int(f["quality"].rstrip("p")), "size": f["size_bytes"] or 0}
+            for f in formats if f["kind"] == "video"]
     return {
+        "ok": True,
         "title": info.get("title") or "",
         "uploader": info.get("uploader") or "",
         "duration": info.get("duration") or 0,
         "thumb": info.get("thumbnail") or "",
         "site": info.get("extractor_key") or info.get("extractor") or "",
         "url": url,
+        "formats": formats,
+        "play": "%s/play?u=%s" % (base, q),
+        # legacy keys the page already uses
         "heights": rows,
-        "audioSize": best_audio,
+        "audioSize": audio,
     }
+
+
+def _base(req: Request):
+    try:
+        return str(req.base_url).rstrip("/")
+    except Exception:
+        return ""
+
+
+@app.post("/api/probe")
+def probe(body: ProbeIn, req: Request):
+    if not rate_ok(req):
+        return JSONResponse({"ok": False, "reason": "rate_limited",
+                             "message": "Bahut zyada requests - 1 minute baad try karo."}, status_code=429)
+    return JSONResponse(probe_payload(body.url, _base(req)))
+
+
+@app.get("/api/probe")
+def probe_get(req: Request, url: str = ""):
+    if not rate_ok(req):
+        return JSONResponse({"ok": False, "reason": "rate_limited",
+                             "message": "Bahut zyada requests - 1 minute baad try karo."}, status_code=429)
+    return JSONResponse(probe_payload(url, _base(req)))
+
+
+def _new_job(url, body):
+    jid = uuid.uuid4().hex[:12]
+    d = os.path.join(WORK, jid)
+    os.makedirs(d, exist_ok=True)
+    JOBS[jid] = {"id": jid, "state": "queued", "pct": 0, "line": "", "file": None,
+                 "name": "", "size": 0, "dir": d, "created": time.time()}
+    threading.Thread(target=run_job, args=(jid, url, body), daemon=True).start()
+    return jid
+
+
+@app.get("/api/dl")
+def dl(u: str = "", h: int = 0, c: str = "mp4", a: str = ""):
+    """Direct download link: starts (or reuses) a job, then redirects to the file."""
+    url = (u or "").strip()
+    if not url:
+        raise HTTPException(400, "Link khali hai")
+    if MEGA.search(url) or YT.search(url) or BLOCKED.search(url):
+        raise HTTPException(400, "Ye link server se nahi chalta - app use karo.")
+    cleanup_old()
+    key = hashlib.sha1((url + "|%d|" % h + c + "|" + a).encode()).hexdigest()[:12]
+    jid = DL_KEYS.get(key)
+    job = JOBS.get(jid) if jid else None
+    if (not job) or job["state"] == "error" or (job["state"] == "done" and
+                                                time.time() - job["created"] > JOB_TTL):
+        body = JobIn(url=url, mode=("audio" if a else "video"), height=h,
+                     container=(c or "mp4"), audio=(a or "mp3"))
+        jid = _new_job(url, body)
+        DL_KEYS[key] = jid
+    return RedirectResponse("/api/file/%s" % jid, status_code=302)
 
 
 @app.post("/api/start")
@@ -136,20 +262,46 @@ def start(body: JobIn):
     room = cap_bytes()
     if room < 100 * 1024 * 1024:
         raise HTTPException(507, "Server par jagah kam hai. Thodi der baad try karo.")
-    jid = uuid.uuid4().hex[:12]
-    d = os.path.join(WORK, jid)
-    os.makedirs(d, exist_ok=True)
-    JOBS[jid] = {"id": jid, "state": "queued", "pct": 0, "line": "", "file": None,
-                 "name": "", "size": 0, "dir": d, "created": time.time()}
-    t = threading.Thread(target=run_job, args=(jid, url, body), daemon=True)
-    t.start()
+    jid = _new_job(url, body)
     return {"id": jid}
+
+
+def sanitize_title(t):
+    t = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", " ", t or "")
+    t = re.sub(r"\s+", " ", t).strip().strip(".")
+    return t[:100].strip() or "video"
+
+
+def probe_height(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                              "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+        w, h = [int(x) for x in out.split(",")[:2]]
+        return min(w, h)
+    except Exception:
+        return 0
+
+
+def final_name(job_dir, title, kind, height, ext):
+    t = sanitize_title(title)
+    if kind == "audio":
+        stem = "%s - audio" % t
+    else:
+        h = height or 0
+        stem = ("%s - %dp" % (t, h)) if h else t
+    name = stem + "." + ext.lstrip(".")
+    n = 2
+    while os.path.exists(os.path.join(job_dir, name)):
+        name = "%s (%d).%s" % (stem, n, ext.lstrip("."))
+        n += 1
+    return name
 
 
 def run_job(jid, url, body):
     job = JOBS[jid]
     job["state"] = "running"
-    out_tmpl = os.path.join(job["dir"], "%(title).60B [%(id)s].%(ext)s")
+    out_tmpl = os.path.join(job["dir"], "%(title).90B.%(ext)s")
     args = ["-o", out_tmpl, "--no-mtime", "--newline", "--concurrent-fragments", "4"]
     if shutil.which("aria2c"):
         args += ["--downloader", "http,https:aria2c",
@@ -185,6 +337,19 @@ def run_job(jid, url, body):
             job["state"] = "error"
             job["line"] = "File server ki jagah se badi hai."
             return
+        stem = os.path.splitext(os.path.basename(f))[0]
+        ext = os.path.splitext(f)[1]
+        kind = "audio" if body.mode == "audio" else "video"
+        h = probe_height(f) if kind == "video" else 0
+        if not h and body.height:
+            h = int(body.height)
+        try:
+            new_name = final_name(job["dir"], stem, kind, h, ext)
+            if new_name != os.path.basename(f):
+                os.rename(f, os.path.join(job["dir"], new_name))
+                f = os.path.join(job["dir"], new_name)
+        except Exception:
+            pass
         job["file"] = f
         job["name"] = os.path.basename(f)
         job["size"] = os.path.getsize(f)
@@ -206,8 +371,13 @@ def status(jid: str):
 @app.get("/api/file/{jid}")
 def get_file(jid: str):
     job = JOBS.get(jid)
-    if not job or job["state"] != "done" or not job["file"]:
-        raise HTTPException(404, "File taiyar nahi")
+    if not job:
+        raise HTTPException(404, "Job nahi mila")
+    deadline = time.time() + 95
+    while job["state"] in ("queued", "running") and time.time() < deadline:
+        time.sleep(1)
+    if job["state"] != "done" or not job["file"]:
+        raise HTTPException(404, "File abhi taiyar nahi - thodi der baad phir try karo")
     return FileResponse(job["file"], filename=job["name"], media_type="application/octet-stream")
 
 
