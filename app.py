@@ -510,7 +510,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="ttl" id="yttitle">YouTube yahan nahi chalta</div>
   <div class="st" id="ytmsg" style="margin-top:8px"></div>
   <div class="row" style="margin-top:12px">
-    <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/zama-direct-dl-builds/resolve/main/MZPlayer-1.6-v7a.apk" style="flex:1;text-decoration:none">
+    <a id="appdl" href="https://huggingface.co/datasets/husainilibrary/zama-direct-dl-builds/resolve/main/MZPlayer-1.7-v7a.apk" style="flex:1;text-decoration:none">
       <button class="primary" style="width:100%">MZ Player app download karo</button>
     </a>
   </div>
