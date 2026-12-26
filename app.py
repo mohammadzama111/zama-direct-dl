@@ -20,6 +20,7 @@ app = FastAPI(title="Direct Download Link to Video")
 
 YT = re.compile(r"(youtube\.com|youtu\.be|youtube-nocookie\.com)", re.I)
 BLOCKED = re.compile(r"(hdhub4u|filmyfly|vegamovies)", re.I)
+MEGA = re.compile(r"(mega\.nz|mega\.co\.nz)", re.I)
 
 JOBS = {}
 
@@ -78,6 +79,12 @@ def probe(body: ProbeIn):
         raise HTTPException(400, "Link khali hai")
     if BLOCKED.search(url):
         raise HTTPException(400, "Ye site support nahi hai.")
+    if MEGA.search(url):
+        return JSONResponse({
+            "mega": True,
+            "message": "Mega link sirf app me chalta hai. Server par nahi - free server ki RAM 512 MB hai, "
+                       "2 GB ki Mega file wahan nahi khulti. App me Mega link daal ke download karo."
+        })
     if YT.search(url):
         return JSONResponse({
             "youtube": True,
@@ -119,6 +126,8 @@ def start(body: JobIn):
     url = (body.url or "").strip()
     if not url:
         raise HTTPException(400, "Link khali hai")
+    if MEGA.search(url):
+        raise HTTPException(400, "Mega link sirf app me chalta hai, server par nahi.")
     if YT.search(url):
         raise HTTPException(400, "YouTube ke liye app use karo.")
     if BLOCKED.search(url):
@@ -354,6 +363,12 @@ function probe(){
     .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
     .then(function(o){
       if(!o.ok){ msg(o.j.detail||'Kuch galat hua',true); return; }
+      if(o.j.mega){
+        show('preview',false); show('opts',false); show('result',false); show('prog',false);
+        $('yttitle').textContent='Mega sirf app me chalta hai';
+        $('ytmsg').textContent=o.j.message||'Server par Mega nahi khulta (RAM ki limit). App me link daalo.';
+        show('ytcard',true); msg(''); return;
+      }
       if(o.j.youtube){
         show('preview',false); show('opts',false); show('result',false); show('prog',false);
         $('yttitle').textContent='YouTube yahan nahi chalta';
@@ -466,6 +481,8 @@ fetch('/healthz').then(function(r){return r.json();}).then(function(j){
 @app.get("/api/stream")
 def stream(url: str):
     """Resolve a page link to a direct media URL so the browser can play it."""
+    if MEGA.search(url):
+        raise HTTPException(400, "Mega link sirf app me chalta hai, server par nahi.")
     if YT.search(url):
         raise HTTPException(400, "YouTube ke liye app use karo.")
     if BLOCKED.search(url):
