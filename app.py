@@ -3,7 +3,8 @@
 Runs yt-dlp server-side. YouTube is blocked from datacenter IPs, so it is
 refused here with a clear message instead of pretending to work.
 """
-import os, re, json, time, uuid, shutil, threading, subprocess, tempfile, urllib.request
+import os, re, json, time, uuid, shutil, threading, subprocess, tempfile, urllib.request, hashlib
+from fastapi import Request
 from urllib.parse import quote
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -508,6 +509,37 @@ def share(jid: str):
     except Exception as e:
         raise HTTPException(500, "Upload fail: " + str(e)[:150])
     return {"watch": "/watch?u=" + quote(link) + "&name=" + quote(job["name"]), "file": link}
+
+
+PUSH_KEY = os.environ.get("PUSH_KEY", "")
+UP_DIR = os.path.join(WORK, "up")
+
+
+@app.post("/api/push")
+async def push(request: Request, key: str = "", name: str = "file.bin"):
+    """Store a file handed over by the owner (guarded by PUSH_KEY)."""
+    if not PUSH_KEY or key != PUSH_KEY:
+        raise HTTPException(404, "Not found")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "empty")
+    if len(data) > 80 * 1024 * 1024:
+        raise HTTPException(413, "80 MB se badi file nahi")
+    os.makedirs(UP_DIR, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:80]
+    path = os.path.join(UP_DIR, safe)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return {"url": "/u/" + safe, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+@app.get("/u/{fname}")
+def serve_upload(fname: str):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", fname)
+    path = os.path.join(UP_DIR, safe)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "nahi mila")
+    return FileResponse(path, filename=safe, media_type="application/octet-stream")
 
 @app.get("/")
 def home():
