@@ -513,6 +513,14 @@ PAGE = r"""<!DOCTYPE html>
   </div>
 </header>
 
+<div class="card" id="findcard">
+  <div class="label">Film ya series dhoondo</div>
+  <textarea id="q" placeholder="Naam likho... (jaise The Wheel of Time)" style="min-height:46px"></textarea>
+  <div class="row"><button id="findBtn" class="primary">Search</button></div>
+  <div class="st" id="findmsg" style="margin-top:8px"></div>
+  <div id="findlist"></div>
+</div>
+
 <div class="card">
   <textarea id="url" placeholder="Video ka link paste karo..."></textarea>
   <div class="row">
@@ -703,6 +711,67 @@ fetch('/healthz').then(function(r){return r.json();}).then(function(j){
   $('engine').textContent='Taiyar hai'+(j.ytdlp?' - yt-dlp '+j.ytdlp:'');
 }).catch(function(){ $('engine').textContent='Server check nahi hua'; });
 </script>
+
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+  function msg(t,bad){var m=$('findmsg'); m.textContent=t||''; m.className='st'+(bad?' bad':'')}
+  function jwBtn(t){return '<a class="b" target="_blank" rel="noopener" style="display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020" href="'+esc(t)+'">Kahan dekhein (JustWatch)</a>'}
+  function poster(src,t){return src?('<img src="'+esc(src)+'" onerror="this.style.visibility=\'hidden\'" alt="" style="width:64px;height:94px;object-fit:cover;border-radius:9px;background:#000;flex:none">'):'<div style="width:64px;height:94px;border-radius:9px;background:#1c1c25;flex:none"></div>'}
+  function drawList(d){
+    var h='';
+    d.results.forEach(function(r){
+      h+='<div style="display:flex;gap:11px;align-items:flex-start;padding:10px 0;border-bottom:1px solid #2a2a36">'
+        + poster(r.poster,r.title)
+        + '<div style="flex:1;min-width:0">'
+        + '<div class="ttl">'+esc(r.title)+'</div>'
+        + '<div class="meta">'+esc(r.year||'')+' &middot; '+esc(r.type||'')+'</div>'
+        + '<div><a class="b" href="#" data-id="'+esc(r.id)+'" style="display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020">Detail</a>'
+        + jwBtn(r.jw)+'</div></div></div>';
+    });
+    $('findlist').innerHTML=h;
+    Array.prototype.forEach.call($('findlist').querySelectorAll('a[data-id]'),function(a){
+      a.onclick=function(e){e.preventDefault(); openTitle(a.getAttribute('data-id'))};
+    });
+  }
+  function drawTitle(d){
+    var h='<div style="display:flex;gap:12px;align-items:flex-start;margin-top:10px">'
+      + poster(d.poster,d.title)
+      + '<div style="flex:1;min-width:0"><div class="ttl">'+esc(d.title)+'</div>'
+      + '<div class="meta">'+esc(d.year)+' &middot; '+esc(d.type)+(d.seasons?' &middot; '+esc(d.seasons)+' season':'')+' &middot; '+esc(d.runtime)+'</div>'
+      + '<div class="meta">Rating: '+esc(d.rating||'-')+(d.votes?' ('+esc(d.votes)+')':'')+'</div></div></div>'
+      + '<div class="st" style="margin-top:10px"><b>Bhasha:</b> '+esc(d.language||'-')+' &middot; '+esc(d.dub_note)+'</div>'
+      + '<div class="st" style="margin-top:4px"><b>Genre:</b> '+esc(d.genre||'-')+'</div>'
+      + (d.plot?'<div class="st" style="margin-top:6px">'+esc(d.plot)+'</div>':'')
+      + (d.cast?'<div class="st" style="margin-top:6px"><b>Cast:</b> '+esc(d.cast)+'</div>':'')
+      + '<div>'+jwBtn(d.jw)+'<a class="b" href="#" id="uselink" style="display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020">Apna link chalao</a></div>';
+    $('findlist').innerHTML=h;
+    var u=$('uselink'); if(u){u.onclick=function(e){e.preventDefault();window.scrollTo({top:0,behavior:'smooth'});var t=$('url'); if(t)t.focus()}}
+  }
+  function openTitle(id){
+    msg('Detail aa rahi hai...');
+    fetch('/api/title?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
+      if(!d.ok){msg(d.message||'Detail nahi aayi',true);return}
+      msg(''); drawTitle(d);
+    }).catch(function(){msg('Detail nahi aayi',true)});
+  }
+  function doFind(q){
+    if(!q||q.trim().length<2){msg('Kam se kam 2 letter likho',true);return}
+    msg('Dhoondh raha hoon...'); $('findlist').innerHTML='';
+    fetch('/api/find?q='+encodeURIComponent(q)).then(function(r){return r.json()}).then(function(d){
+      if(!d.ok){msg(d.message||'Kuch nahi mila',true);return}
+      msg(d.results.length+' title mile'); drawList(d);
+      if(d.results.length===1) openTitle(d.results[0].id);
+    }).catch(function(){msg('Search nahi chala',true)});
+  }
+  $('findBtn').onclick=function(){doFind($('q').value)};
+  var p=new URLSearchParams(location.search);
+  if(p.get('q')){ $('q').value=p.get('q'); doFind(p.get('q'));
+    if(p.get('id')) setTimeout(function(){openTitle(p.get('id'))},1200); }
+})();
+</script>
 </body>
 </html>
 """
@@ -798,6 +867,122 @@ def share(jid: str):
 @app.get("/")
 def home():
     return HTMLResponse(PAGE)
+
+
+# ================= title search (OMDb) + "kahan dekhein" (JustWatch link) =================
+# OMDb free key (1,000/din). Har search = 1 request, har detail = 1 request, aur 6 ghante cache.
+# Key code me nahi - Render ke environment se aati hai (OMDB_KEY).
+OMDB_KEY = os.environ.get("OMDB_KEY", "").strip()
+OMDB_BASE = "https://www.omdbapi.com/"
+FIND_CACHE = {}
+
+
+def _cache_get(k, ttl=6 * 3600):
+    v = FIND_CACHE.get(k)
+    if v and (time.time() - v[0]) < ttl:
+        return v[1]
+    return None
+
+
+def _cache_put(k, v):
+    FIND_CACHE[k] = (time.time(), v)
+    if len(FIND_CACHE) > 400:
+        for kk in sorted(FIND_CACHE, key=lambda x: FIND_CACHE[x][0])[:100]:
+            FIND_CACHE.pop(kk, None)
+
+
+def _omdb(params):
+    q = {"apikey": OMDB_KEY}
+    q.update(params)
+    url = OMDB_BASE + "?" + urllib.parse.urlencode(q)
+    req = urllib.request.Request(url, headers={"User-Agent": SNIFF_UA})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
+
+
+def _jw(title):
+    """JustWatch India par us title ka search - link title se banta hai, andaza se nahi."""
+    return "https://www.justwatch.com/in/search?q=" + quote((title or "").strip(), safe="")
+
+
+def _na(v):
+    return "" if v in (None, "N/A") else v
+
+
+def find_payload(q):
+    q = (q or "").strip()
+    if len(q) < 2:
+        return {"ok": False, "reason": "short_query", "message": "Kam se kam 2 letter likho."}
+    if not OMDB_KEY:
+        return {"ok": False, "reason": "no_key", "message": "Search abhi taiyar nahi (server par key nahi lagi)."}
+    ck = "s:" + q.lower()
+    hit = _cache_get(ck)
+    if hit:
+        return hit
+    try:
+        d = _omdb({"s": q})
+    except Exception:
+        return {"ok": False, "reason": "upstream", "message": "Search site se jawab nahi aaya. Thodi der baad try karo."}
+    if str(d.get("Response")).lower() == "false":
+        if "limit" in str(d.get("Error", "")).lower():
+            return {"ok": False, "reason": "quota", "message": "Aaj ki search limit khatam ho gayi (1,000/din). Kal subah reset hogi."}
+        return {"ok": False, "reason": "not_found", "message": "Is naam se kuch nahi mila."}
+    out = []
+    for r in (d.get("Search") or [])[:12]:
+        out.append({"id": r.get("imdbID"), "title": r.get("Title"), "year": r.get("Year"),
+                    "type": r.get("Type"), "poster": _na(r.get("Poster")),
+                    "jw": _jw(r.get("Title"))})
+    payload = {"ok": True, "query": q, "results": out}
+    _cache_put(ck, payload)
+    return payload
+
+
+def title_payload(tid):
+    tid = (tid or "").strip()
+    if not re.match(r"^tt\d{5,}$", tid):
+        return {"ok": False, "reason": "bad_id", "message": "Galat id."}
+    ck = "i:" + tid
+    hit = _cache_get(ck)
+    if hit:
+        return hit
+    if not OMDB_KEY:
+        return {"ok": False, "reason": "no_key", "message": "Search abhi taiyar nahi (server par key nahi lagi)."}
+    try:
+        d = _omdb({"i": tid, "plot": "short"})
+    except Exception:
+        return {"ok": False, "reason": "upstream", "message": "Detail nahi aayi. Thodi der baad try karo."}
+    if str(d.get("Response")).lower() == "false":
+        return {"ok": False, "reason": "not_found", "message": "Ye title nahi mila."}
+    payload = {
+        "ok": True, "id": tid,
+        "title": _na(d.get("Title")), "year": _na(d.get("Year")), "type": _na(d.get("Type")),
+        "rated": _na(d.get("Rated")), "runtime": _na(d.get("Runtime")), "genre": _na(d.get("Genre")),
+        "language": _na(d.get("Language")), "country": _na(d.get("Country")),
+        "rating": _na(d.get("imdbRating")), "votes": _na(d.get("imdbVotes")),
+        "plot": _na(d.get("Plot")), "cast": _na(d.get("Actors")), "director": _na(d.get("Director")),
+        "seasons": _na(d.get("totalSeasons")), "poster": _na(d.get("Poster")),
+        # OMDb sirf original bhasha deta hai, dubbed audio nahi - is liye jhoota "Hindi dubbed" badge nahi.
+        "dub_note": "Hindi dub: pata nahi",
+        "jw": _jw(_na(d.get("Title"))),
+    }
+    _cache_put(ck, payload)
+    return payload
+
+
+@app.get("/api/find")
+def api_find(req: Request, q: str = ""):
+    if not rate_ok(req):
+        return JSONResponse({"ok": False, "reason": "rate_limited",
+                             "message": "Bahut zyada requests - 1 minute baad try karo."}, status_code=429)
+    return JSONResponse(find_payload(q))
+
+
+@app.get("/api/title")
+def api_title(req: Request, id: str = ""):
+    if not rate_ok(req):
+        return JSONResponse({"ok": False, "reason": "rate_limited",
+                             "message": "Bahut zyada requests - 1 minute baad try karo."}, status_code=429)
+    return JSONResponse(title_payload(id))
 
 
 # ================= generic page sniffer (30 Dec 2026) =================
