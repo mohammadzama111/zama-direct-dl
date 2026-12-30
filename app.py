@@ -141,16 +141,30 @@ def probe_payload(url: str, base: str):
         v = f.get("vcodec") or "none"
         a = f.get("acodec") or "none"
         sz = f.get("filesize") or f.get("filesize_approx") or 0
+        proto = str(f.get("protocol") or "")
+        furl = str(f.get("url") or "").split("?")[0]
+        ext = str(f.get("ext") or "").lower()
+        # HLS/DASH ke manifest par HEAD karne se playlist ka size aata hai (3.6 KB), media ka nahi.
+        # Wo number jhooth hai - is liye manifest wale format par size "unknown" hi rehta hai.
+        is_manifest = ("m3u8" in proto or "dash" in proto or furl.endswith((".m3u8", ".mpd")))
+        if is_manifest:
+            sz = 0
+        # Seedha file link (.mp4/.webm/.mkv): yt-dlp container padh nahi pata, is liye vcodec/acodec
+        # dono None aate hain. Pehle aisa format chhoot jata tha aur aadmi ko sirf "audio" dikhta tha.
+        if v == "none" and a == "none" and ext in ("mp4", "webm", "mkv", "mov", "m4v") and not is_manifest:
+            v = "file"
         h = f.get("height")
-        if v != "none" and h:
-            h = int(h)
-            if h < 144:
+        if v != "none":
+            # Seedha .mp4/.webm link par yt-dlp height nahi deta - pehle aise format chhoot jata tha
+            # aur aadmi ko sirf "audio" dikhta tha. Ab height 0 = "original" (jo file hai wahi).
+            h = int(h) if h else 0
+            if 0 < h < 144:
                 continue
             prev = best.get(h)
             # prefer a video-only stream: we always merge audio with bv*+ba
             rank = 1 if a == "none" else 0
             if prev is None or rank > prev[0] or (rank == prev[0] and sz > prev[1]):
-                best[h] = (rank, sz, f.get("format_id"), f)
+                best[h] = (rank, sz, f.get("format_id"), f, is_manifest)
         elif v == "none" and a != "none" and sz >= audio:
             audio = sz
             audio_url = f.get("url")
@@ -159,15 +173,17 @@ def probe_payload(url: str, base: str):
         audio = head_size(audio_url) or 0
     formats = []
     for h in sorted(best, reverse=True):
-        rank, sz, fid, f = best[h]
-        if not sz:
+        rank, sz, fid, f, is_manifest = best[h]
+        if not sz and not is_manifest:
             sz = head_size(f.get("url")) or 0
         total = (sz + (audio if rank == 1 else 0)) if sz else 0
         # portrait video: yt-dlp reports height as the long side, label by short side
         w = f.get("width") or 0
         label = min(int(w), h) if w else h
         formats.append({
-            "id": "%dp-mp4" % label, "quality": "%dp" % label, "ext": "mp4", "height": h,
+            "id": ("%dp-mp4" % label) if label else "original-mp4",
+            "quality": ("%dp" % label) if label else "original",
+            "ext": "mp4", "height": h,
             "size_bytes": total or None, "size_text": size_text(total), "kind": "video",
             "url": "%s/api/dl?u=%s&h=%d&c=mp4" % (base, q, h),
         })
@@ -176,7 +192,7 @@ def probe_payload(url: str, base: str):
         "size_bytes": audio or None, "size_text": size_text(audio), "kind": "audio",
         "url": "%s/api/dl?u=%s&a=mp3" % (base, q),
     })
-    rows = [{"h": int(f["quality"].rstrip("p")), "size": f["size_bytes"] or 0}
+    rows = [{"h": f["height"] or 0, "size": f["size_bytes"] or 0}
             for f in formats if f["kind"] == "video"]
     return {
         "ok": True,
