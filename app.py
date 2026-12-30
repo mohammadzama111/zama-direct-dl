@@ -715,11 +715,23 @@ fetch('/healthz').then(function(r){return r.json();}).then(function(j){
 <script>
 (function(){
   var $=function(i){return document.getElementById(i)};
+  window.__ph=function(img){
+    var ch=img.getAttribute('data-ch')||'?';
+    img.outerHTML='<div style="width:64px;height:94px;border-radius:9px;flex:none;background:#1c1c25;border:1px solid #2a2a36;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:26px;color:#ffb020">'+ch+'</div>';
+  };
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
   function msg(t,bad){var m=$('findmsg'); m.textContent=t||''; m.className='st'+(bad?' bad':'')}
   function jwBtn(t){return '<a class="b" target="_blank" rel="noopener" style="display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020" href="'+esc(t)+'">Kahan dekhein (JustWatch)</a>'}
-  function poster(src,t){return src?('<img src="'+esc(src)+'" onerror="this.style.visibility=\'hidden\'" alt="" style="width:64px;height:94px;object-fit:cover;border-radius:9px;background:#000;flex:none">'):'<div style="width:64px;height:94px;border-radius:9px;background:#1c1c25;flex:none"></div>'}
+  function poster(src,t){
+    var box='width:64px;height:94px;border-radius:9px;flex:none';
+    if(!src){
+      var ch=(t||'?').trim().charAt(0).toUpperCase()||'?';
+      return '<div style="'+box+';background:#1c1c25;border:1px solid #2a2a36;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:26px;color:#ffb020">'+esc(ch)+'</div>';
+    }
+    var ch2=(t||'?').trim().charAt(0).toUpperCase()||'?';
+    return '<img src="'+esc(src)+'" data-ch="'+esc(ch2)+'" onerror="window.__ph(this)" alt="" style="'+box+';object-fit:cover;background:#000">';
+  }
   function drawList(d){
     var h='';
     d.results.forEach(function(r){
@@ -728,8 +740,7 @@ fetch('/healthz').then(function(r){return r.json();}).then(function(j){
         + '<div style="flex:1;min-width:0">'
         + '<div class="ttl">'+esc(r.title)+'</div>'
         + '<div class="meta">'+esc(r.year||'')+' &middot; '+esc(r.type||'')+'</div>'
-        + '<div><a class="b" href="#" data-id="'+esc(r.id)+'" style="display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020">Detail</a>'
-        + jwBtn(r.jw)+'</div></div></div>';
+        + '<div><a class="b" href="#" data-id="'+esc(r.id)+'" style="display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020">Detail</a></div></div></div>';
     });
     $('findlist').innerHTML=h;
     Array.prototype.forEach.call($('findlist').querySelectorAll('a[data-id]'),function(a){
@@ -928,10 +939,15 @@ def find_payload(q):
             return {"ok": False, "reason": "quota", "message": "Aaj ki search limit khatam ho gayi (1,000/din). Kal subah reset hogi."}
         return {"ok": False, "reason": "not_found", "message": "Is naam se kuch nahi mila."}
     out = []
-    for r in (d.get("Search") or [])[:12]:
+    for r in (d.get("Search") or []):
+        # Ye film/series ka player hai - game, episode aur baaki kuch list me nahi.
+        if str(r.get("Type") or "").lower() not in ("movie", "series"):
+            continue
         out.append({"id": r.get("imdbID"), "title": r.get("Title"), "year": r.get("Year"),
                     "type": r.get("Type"), "poster": _na(r.get("Poster")),
                     "jw": _jw(r.get("Title"))})
+        if len(out) >= 12:
+            break
     payload = {"ok": True, "query": q, "results": out}
     _cache_put(ck, payload)
     return payload
