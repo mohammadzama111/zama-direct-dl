@@ -798,3 +798,274 @@ def share(jid: str):
 @app.get("/")
 def home():
     return HTMLResponse(PAGE)
+
+
+# ================= generic page sniffer (30 Dec 2026) =================
+# Kisi bhi page ka HTML khud fetch karke usme video ka ASLI address dhoondhta hai.
+# Koi site ka naam code me nahi. Koi captcha/wait nahi todta - jo page address
+# deta hi nahi, uska saaf jawab "nahi mila" hai, jhoota button nahi.
+import ipaddress, socket, urllib.parse
+
+SNIFF_UA = ("Mozilla/5.0 (Linux; Android 13; SM-A125F) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Mobile Safari/537.36")
+SNIFF_MAX_BYTES = 1500000
+SNIFF_MAX_FRAMES = 3
+SNIFF_MAX_CAND = 40
+SNIFF_EXT = ("mp4", "webm", "mkv", "m4v", "mov", "m3u8", "mpd")
+
+
+def _sniff_safe(u):
+    """Sirf http(s) aur public host. Localhost / private network band (SSRF guard)."""
+    try:
+        p = urllib.parse.urlsplit((u or "").strip())
+    except Exception:
+        return None
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return None
+    try:
+        infos = socket.getaddrinfo(p.hostname, None)
+    except Exception:
+        return None
+    for _fam, _t, _p, _c, sa in infos:
+        try:
+            ip = ipaddress.ip_address(sa[0])
+        except Exception:
+            return None
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            return None
+    return u
+
+
+def _sniff_get(u, limit=SNIFF_MAX_BYTES, timeout=15):
+    req = urllib.request.Request(u, headers={
+        "User-Agent": SNIFF_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "identity",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read(limit)
+        return raw, (r.headers.get("Content-Type") or "").lower(), r.geturl()
+
+
+def _sniff_attr(tag, name):
+    m = re.search(r'\b' + re.escape(name) + r'\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+    return m.group(1).strip() if m else None
+
+
+def _sniff_media_urls(html, base):
+    """Ek HTML se har mumkin media address nikalo (koi site-specific niyam nahi)."""
+    out = []
+    for m in re.finditer(r'<(?:video|source|embed|audio)\b[^>]*>', html, re.I):
+        tag = m.group(0)
+        for attr in ("src", "data-src", "data-video", "data-url", "data-file"):
+            v = _sniff_attr(tag, attr)
+            if v:
+                out.append(urllib.parse.urljoin(base, v))
+    for m in re.finditer(r'<meta[^>]+(?:property|name)\s*=\s*["\']'
+                         r'(?:og:video[^"\']*|twitter:player:stream|twitter:player)["\'][^>]*>', html, re.I):
+        v = _sniff_attr(m.group(0), "content")
+        if v:
+            out.append(urllib.parse.urljoin(base, v))
+    for m in re.finditer(r'"contentUrl"\s*:\s*"([^"]+)"', html):
+        out.append(urllib.parse.urljoin(base, m.group(1).replace("\\/", "/")))
+    for m in re.finditer(r'https?:(?:\\?/){2}[^\s"\'<>()\\]+?\.(?:mp4|webm|mkv|m4v|mov|m3u8|mpd)'
+                         r'(?:\?[^\s"\'<>()\\]*)?', html, re.I):
+        out.append(m.group(0).replace("\\/", "/"))
+    clean = []
+    for u in out:
+        u = u.replace("&amp;", "&").strip()
+        if u.startswith("http") and u not in clean:
+            clean.append(u)
+    return clean
+
+
+def _sniff_frames(html, base):
+    frames = []
+    for m in re.finditer(r'<iframe\b[^>]*>', html, re.I):
+        v = _sniff_attr(m.group(0), "src") or _sniff_attr(m.group(0), "data-src")
+        if v:
+            frames.append(urllib.parse.urljoin(base, v))
+    return frames[:SNIFF_MAX_FRAMES]
+
+
+def _sniff_kind(u):
+    path = urllib.parse.urlsplit(u).path.lower()
+    if path.endswith(".m3u8"):
+        return "hls"
+    if path.endswith(".mpd"):
+        return "dash"
+    return "file"
+
+
+def _sniff_verify(u, timeout=12):
+    """Candidate sach me media hai ya nahi. Jhoota link report nahi hota."""
+    kind = _sniff_kind(u)
+    if not _sniff_safe(u):
+        return None
+    try:
+        if kind in ("hls", "dash"):
+            req = urllib.request.Request(u, headers={"User-Agent": SNIFF_UA,
+                                                     "Accept-Encoding": "identity",
+                                                     "Range": "bytes=0-4095"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = r.read(4096).decode("utf-8", "ignore")
+            ok = ("#EXTM3U" in body) if kind == "hls" else ("<MPD" in body or "<?xml" in body[:200])
+            if not ok:
+                return None
+            return {"kind": kind, "size": 0, "ctype": "application/vnd.apple.mpegurl" if kind == "hls" else "application/dash+xml"}
+        size, ctype = 0, ""
+        try:
+            req = urllib.request.Request(u, method="HEAD", headers={"User-Agent": SNIFF_UA})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                size = int(r.headers.get("Content-Length") or 0)
+                ctype = (r.headers.get("Content-Type") or "").lower()
+        except Exception:
+            pass
+        if not ctype or not size:
+            req = urllib.request.Request(u, headers={"User-Agent": SNIFF_UA,
+                                                     "Accept-Encoding": "identity",
+                                                     "Range": "bytes=0-1023"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                ctype = (r.headers.get("Content-Type") or ctype or "").lower()
+                cr = r.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    try:
+                        size = int(cr.rsplit("/", 1)[1])
+                    except Exception:
+                        pass
+                if not size:
+                    size = int(r.headers.get("Content-Length") or 0)
+        if ctype.startswith(("video/", "audio/")):
+            return {"kind": "file", "size": size, "ctype": ctype}
+        if size >= 200000 and ctype.startswith(("application/octet-stream", "binary/", "application/mp4")):
+            return {"kind": "file", "size": size, "ctype": ctype}
+        return None
+    except Exception:
+        return None
+
+
+def sniff_payload(url, base):
+    url = (url or "").strip()
+    if not url:
+        return {"ok": False, "reason": "empty_url", "message": "Link khali hai"}
+    if not _sniff_safe(url):
+        return {"ok": False, "reason": "bad_url",
+                "message": "Ye address nahi khul sakta (sirf public http/https link)."}
+    try:
+        raw, ctype, final = _sniff_get(url)
+    except Exception as e:
+        return {"ok": False, "reason": "page_failed",
+                "message": "Page khula hi nahi: " + str(e)[:120]}
+    if not ctype.startswith(("text/", "application/xhtml", "application/json", "application/ld")):
+        # Seedha media link diya gaya - page nahi
+        v = _sniff_verify(final)
+        if v:
+            return {"ok": True, "page": final, "title": "", "checked": 1,
+                    "found": [{"url": final, "kind": v["kind"], "size_bytes": v["size"] or None,
+                               "size_text": size_text(v["size"]), "quality": "original",
+                               "play": "%s/play?u=%s" % (base, quote(final, safe="")),
+                               "download": "%s/api/dl?u=%s&h=0" % (base, quote(final, safe=""))}],
+                    "message": "Ye seedha media link hai - page nahi."}
+        return {"ok": False, "reason": "not_a_page",
+                "message": "Ye page ya media link nahi lagta."}
+    html = raw.decode("utf-8", "ignore")
+    title = ""
+    mt = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    if mt:
+        title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", mt.group(1))).strip()[:120]
+    cands = _sniff_media_urls(html, final)
+    frames = _sniff_frames(html, final)
+    for f in frames:
+        if len(cands) >= SNIFF_MAX_CAND:
+            break
+        if not _sniff_safe(f):
+            continue
+        try:
+            fraw, fctype, ffinal = _sniff_get(f, limit=600000, timeout=12)
+            if fctype.startswith(("text/", "application/xhtml")):
+                cands += _sniff_media_urls(fraw.decode("utf-8", "ignore"), ffinal)
+        except Exception:
+            continue
+    seen, uniq = set(), []
+    for u in cands:
+        if u not in seen:
+            seen.add(u)
+            uniq.append(u)
+    uniq = uniq[:SNIFF_MAX_CAND]
+    found = []
+    for u in uniq:
+        v = _sniff_verify(u)
+        if not v:
+            continue
+        found.append({
+            "url": u, "kind": v["kind"], "size_bytes": v["size"] or None,
+            "size_text": size_text(v["size"]) if v["kind"] == "file" else "unknown",
+            "quality": "original" if v["kind"] == "file" else ("HLS" if v["kind"] == "hls" else "DASH"),
+            "play": "%s/play?u=%s" % (base, quote(u, safe="")),
+            "download": "%s/api/dl?u=%s&h=0" % (base, quote(u, safe="")),
+        })
+    found.sort(key=lambda x: (0 if x["kind"] == "file" else 1, -(x["size_bytes"] or 0)))
+    if not found:
+        return {"ok": False, "reason": "no_media_in_page", "page": final, "title": title,
+                "checked": len(uniq), "frames": len(frames), "found": [],
+                "message": "Is page par video ka asli address nahi hai. Page sirf doosri site ke link "
+                           "deta hai (jahan wait ya captcha hota hai) - wahan se file nahi khinch sakte. "
+                           "Aise page par video chalao, phir app ke browser se link pakdo."}
+    return {"ok": True, "page": final, "title": title, "checked": len(uniq),
+            "frames": len(frames), "found": found,
+            "message": "%d link mile." % len(found)}
+
+
+@app.get("/api/sniff")
+def sniff(req: Request, u: str = ""):
+    if not rate_ok(req):
+        return JSONResponse({"ok": False, "reason": "rate_limited",
+                             "message": "Bahut zyada requests - 1 minute baad try karo."}, status_code=429)
+    return JSONResponse(sniff_payload(u, _base(req)))
+
+
+SNIFF_PAGE = r"""<!DOCTYPE html><html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page sniffer - MZ Player</title>
+<style>body{margin:0;background:#0b0b0f;color:#f2f2f5;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
+.wrap{max-width:560px;margin:0 auto}h1{font-size:17px;margin:0 0 4px}
+.sub{font-size:12px;color:#9a9aa8;margin-bottom:14px}
+input{width:100%;padding:13px;border-radius:12px;background:#1c1c25;border:1px solid #2a2a36;color:#f2f2f5;font-size:14px}
+button{margin-top:10px;width:100%;padding:13px;border-radius:12px;border:0;font-size:15px;font-weight:700;
+background:linear-gradient(135deg,#ffb020,#ff8a00);color:#1a1206}
+.card{background:#15151c;border:1px solid #2a2a36;border-radius:14px;padding:13px;margin-top:12px}
+.row{border-top:1px solid #2a2a36;padding:11px 0}.row:first-child{border-top:0}
+.q{font-weight:700;font-size:14px}.m{font-size:11.5px;color:#9a9aa8;margin-top:3px;word-break:break-all}
+a.b{display:inline-block;margin:8px 6px 0 0;padding:9px 13px;border-radius:10px;text-decoration:none;
+font-size:13px;font-weight:600;background:#1c1c25;border:1px solid #2a2a36;color:#ffb020}
+.bad{color:#ff5c5c;font-size:13.5px;line-height:1.6}.ok{color:#37d67a;font-size:13px}
+</style></head><body><div class="wrap">
+<h1>Page sniffer</h1>
+<div class="sub">Koi bhi page ka link daalo - MZ Player khud dhoondhega ki us page par video ka asli address hai ya nahi.</div>
+<form method="get" action="/sniff"><input name="u" placeholder="https://... page ka link" value="__U__">
+<button type="submit">Dhoondo</button></form>
+__BODY__
+</div></body></html>"""
+
+
+@app.get("/sniff")
+def sniff_page(req: Request, u: str = ""):
+    body = ""
+    if u:
+        d = sniff_payload(u, _base(req))
+        if d.get("ok"):
+            rows = ""
+            for f in d["found"]:
+                rows += ('<div class="row"><div class="q">%s</div>'
+                         '<div class="m">%s &middot; %s</div>'
+                         '<a class="b" href="%s">Chalao</a><a class="b" href="%s">Download</a>'
+                         '<div class="m">%s</div></div>') % (
+                    f["quality"], f["kind"], f["size_text"], f["play"], f["download"], f["url"][:120])
+            body = ('<div class="card"><div class="ok">%s</div>%s</div>'
+                    '<div class="card"><div class="m">Page: %s</div></div>') % (
+                d["message"], rows, (d.get("title") or u)[:120])
+        else:
+            body = '<div class="card"><div class="bad">%s</div></div>' % d.get("message", "")
+    return HTMLResponse(SNIFF_PAGE.replace("__U__", u.replace('"', "&quot;")).replace("__BODY__", body))
