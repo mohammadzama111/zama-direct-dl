@@ -751,7 +751,7 @@ fetch('/healthz').then(function(r){return r.json();}).then(function(j){
     var h='<div style="display:flex;gap:12px;align-items:flex-start;margin-top:10px">'
       + poster(d.poster,d.title)
       + '<div style="flex:1;min-width:0"><div class="ttl">'+esc(d.title)+'</div>'
-      + '<div class="meta">'+esc(d.year)+' &middot; '+esc(d.type)+(d.seasons?' &middot; '+esc(d.seasons)+' season':'')+' &middot; '+esc(d.runtime)+'</div>'
+      + '<div class="meta">'+esc(d.year)+' &middot; '+esc(d.type)+(d.seasons?' &middot; '+esc(d.seasons)+(String(d.seasons)==='1'?' season':' seasons'):'')+' &middot; '+esc(d.runtime)+'</div>'
       + '<div class="meta">Rating: '+esc(d.rating||'-')+(d.votes?' ('+esc(d.votes)+')':'')+'</div></div></div>'
       + '<div class="st" style="margin-top:10px"><b>Bhasha:</b> '+esc(d.language||'-')+' &middot; '+esc(d.dub_note)+'</div>'
       + '<div class="st" style="margin-top:4px"><b>Genre:</b> '+esc(d.genre||'-')+'</div>'
