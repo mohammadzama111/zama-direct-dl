@@ -313,9 +313,60 @@ def final_name(job_dir, title, kind, height, ext):
     return name
 
 
+
+# ---------------- fastdl: direct file links (Prism engine) ----------------
+try:
+    import fastdl
+except Exception:                                     # pragma: no cover
+    fastdl = None
+
+DIRECT_EXT = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".m4v",
+              ".mp3", ".m4a", ".opus", ".flac", ".wav", ".aac",
+              ".zip", ".rar", ".7z", ".apk", ".pdf", ".iso", ".img", ".tar", ".gz")
+
+def is_direct_file(url: str) -> bool:
+    try:
+        return url.split("?")[0].lower().endswith(DIRECT_EXT)
+    except Exception:
+        return False
+
+
+def fast_direct(url: str, dest: str, connections: int = 8, speed_limit: int = 0,
+                progress=None) -> str:
+    if fastdl is None:
+        raise RuntimeError("fastdl maujood nahi")
+    return fastdl.Downloader(url, dest, connections=connections,
+                             speed_limit=speed_limit, progress=progress).run()
+
 def run_job(jid, url, body):
     job = JOBS[jid]
     job["state"] = "running"
+
+    if fastdl is not None and is_direct_file(url):
+        try:
+            p = fastdl.probe(url, timeout=10)
+            if p.size and p.ranges:
+                ext = os.path.splitext(url.split("?")[0])[1].lower()
+                name = os.path.basename(url.split("?")[0]) or ("file" + ext)
+                dest = os.path.join(job["dir"], name)
+                conns = int(os.environ.get("MZ_FASTDL_CONN", "8"))
+                lim = int(os.environ.get("MZ_FASTDL_LIMIT", "0"))
+                job["line"] = f"fastdl: {conns} connection, {p.size} bytes"
+
+                def _prog(done, total, _job=job):
+                    if total:
+                        _job["pct"] = round(done * 100.0 / total, 1)
+
+                fast_direct(url, dest, connections=conns, speed_limit=lim, progress=_prog)
+                job["file"] = dest
+                job["name"] = os.path.basename(dest)
+                job["size"] = os.path.getsize(dest)
+                job["pct"] = 100
+                job["state"] = "done"
+                return
+        except Exception as e:
+            job["line"] = f"fastdl nahi chala, yt-dlp par: {str(e)[:120]}"
+
     out_tmpl = os.path.join(job["dir"], "%(title).90B.%(ext)s")
     args = ["-o", out_tmpl, "--no-mtime", "--newline", "--concurrent-fragments", "4"]
     if shutil.which("aria2c"):
