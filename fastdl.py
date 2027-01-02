@@ -101,7 +101,7 @@ class Downloader:
     def _save_state(self):
         st = {"url": self.url, "size": self.p.size,
               "etag": self.p.etag, "lastmod": self.p.lastmod,
-              "chunks": self.chunks}
+              "chunks": [[c["start"], c["end"], c["done"]] for c in self.chunks]}
         tmp = self._state_path() + ".tmp"
         with open(tmp, "w") as f:
             json.dump(st, f)
@@ -121,36 +121,39 @@ class Downloader:
 
     # ---------- chunk bookkeeping ----------
     def _take_chunk(self):
-        """Sabse badi bachi hui tukdi aadhi kar ke le lo (work stealing)."""
+        """Sabse badi FREE tukdi aadhi kar ke le lo (work stealing).
+
+        Jo tukda abhi kisi connection ke paas hai use chhua nahi jata - warna
+        do connection ek hi hisse par likhte hain aur file kharab ho jati hai
+        (1 Jan ka test isi bug se md5 mismatch de raha tha)."""
         with self.lock:
             best, best_left = None, 0
-            for i, c in enumerate(self.chunks):
-                left = (c[1] - c[0]) - c[2]
+            for c in self.chunks:
+                if c["busy"]:
+                    continue
+                left = (c["end"] - c["start"]) - c["done"]
                 if left > best_left:
-                    best, best_left = i, left
+                    best, best_left = c, left
             if best is None or best_left <= 0:
                 return None
-            c = self.chunks[best]
-            left = (c[1] - c[0]) - c[2]
-            if left > 2 * MIN_CHUNK:
-                half = left // 2
-                new = [c[0] + c[2] + half, c[1], 0]
-                c[1] = c[0] + c[2] + half
-                self.chunks.insert(best + 1, new)
-                return best, c, new
-            return best, c, None
+            if best_left > 2 * MIN_CHUNK:
+                cut = best["start"] + best["done"] + best_left // 2
+                new = {"start": cut, "end": best["end"], "done": 0, "busy": False}
+                best["end"] = cut
+                self.chunks.insert(self.chunks.index(best) + 1, new)
+            best["busy"] = True
+            return best
 
     def _worker(self):
         while True:
-            got = self._take_chunk()
-            if got is None:
+            c = self._take_chunk()
+            if c is None:
                 return
-            _, c, _ = got
-            start = c[0] + c[2]
-            end = c[1] - 1
-            if start > end:
-                continue
             try:
+                start = c["start"] + c["done"]
+                end = c["end"] - 1
+                if start > end:
+                    continue
                 req = urllib.request.Request(
                     self.url, headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"})
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -159,13 +162,16 @@ class Downloader:
                     with open(self.dest, "r+b") as f:
                         f.seek(start)
                         while True:
-                            buf = r.read(256 * 1024)
+                            room = (c["end"] - c["start"]) - c["done"]
+                            if room <= 0:
+                                break
+                            buf = r.read(min(256 * 1024, room))
                             if not buf:
                                 break
-                            if c[0] + c[2] + len(buf) > c[1]:
-                                buf = buf[: c[1] - (c[0] + c[2])]
+                            if len(buf) > room:
+                                buf = buf[:room]
                             f.write(buf)
-                            c[2] += len(buf)
+                            c["done"] += len(buf)
                             with self.lock:
                                 self.done += len(buf)
                                 d, t = self.done, self.total
@@ -175,6 +181,9 @@ class Downloader:
                 with self.lock:
                     self.error = self.error or f"{type(e).__name__}: {e}"
                 return
+            finally:
+                with self.lock:
+                    c["busy"] = False
 
     # ---------- main ----------
     def run(self):
@@ -185,15 +194,18 @@ class Downloader:
         st = self._load_state()
         resume = self._state_ok(st) and os.path.exists(self.dest)
         if resume:
-            self.chunks = [list(c) for c in st["chunks"]]
+            self.chunks = [{"start": c[0], "end": c[1], "done": c[2], "busy": False}
+                           for c in st["chunks"]]
             with self.lock:
-                self.done = sum(c[2] for c in self.chunks)
+                self.done = sum(c["done"] for c in self.chunks)
         else:
             if os.path.exists(self._state_path()):
                 os.remove(self._state_path())
             n = self.conn if (self.p.ranges and self.p.size > MIN_CHUNK * self.conn) else 1
             step = self.p.size // n
-            self.chunks = [[i * step, (self.p.size if i == n - 1 else (i + 1) * step), 0]
+            self.chunks = [{"start": i * step,
+                            "end": (self.p.size if i == n - 1 else (i + 1) * step),
+                            "done": 0, "busy": False}
                            for i in range(n)]
             with open(self.dest, "wb") as f:
                 f.truncate(self.p.size)
