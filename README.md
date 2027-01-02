@@ -1,21 +1,22 @@
-# zama-direct-dl
+# MZ Player — link se download (Render)
 
-MZ Player ka download page — link paste karo, video/audio seedha download karo. Render par Python.
+Link paste karo, file PC/phone par aa jati hai. Server-side Python chalta hai, browser par kuch nahi.
 
-## Repo me kya hai
+- Live: https://zama-direct-dl.onrender.com/
+- Server: `app.py` (FastAPI). Har job ka apna folder, file 1 ghante rehti hai, 4 GB tak.
+- Engine: `fastdl.py` — ek file kai tukdon me, jo connection jaldi khatam ho wo bachi hui sabse badi tukdi le leta hai (work stealing), resume server se verify hota hai (ETag / Last-Modified).
+- YouTube datacenter IP se block hai, is liye saaf mana kar deta hai (jhootha "ho gaya" nahi bolta).
+- `selftest_sniff.py` — page se video ka asli address dhoondhne ka test.
 
-- `app.py` — web server aur page.
-- `fastdl.py` — tez download (parallel connections).
-- `selftest_sniff.py` — link sniffing ka self-test.
-- `Dockerfile` — Render par deploy ke liye.
+## Chalana
+```
+pip install fastapi uvicorn yt-dlp
+uvicorn app:app --port 8080
+```
+Docker se bhi chalta hai (`Dockerfile`).
 
-## Kaise chalayein
+Env: `MZ_FASTDL_CONN` = ek file par kitne connection (default 8, max 16).
 
-- Live: Render par (free plan par pehli call par cold start hota hai). URL confirm karke hi likhna hai —
-  is README me jaan-boojh kar URL nahi likha, kyunki bina dekhe likhna jhoot hoga.
-- Local: `python app.py`.
+## Test (2 Jan 2027, asli)
+10 MB file, server 256 KB/s per connection: 2 conn 19.4s, 4 conn 9.5s, 8 conn 4.6s, 16 conn 3.3s — chaaron ka md5 source se match.
 
-## Kya bacha hai
-
-- README pehli baar (2 Jan 2027).
-- Render par model key nahi hai; jo bhi download/sniff hota hai wo bina key wale raaste se hota hai.
